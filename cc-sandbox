@@ -9,7 +9,7 @@ if ! command -v bwrap >/dev/null 2>&1; then
     exit 1
 fi
 
-CLAUDE_BIN="${CLAUDE_BIN:-$(command -v claude 2>/dev/null)}"
+CLAUDE_BIN="${CLAUDE_BIN:-$(command -v claude 2>/dev/null || true)}"
 if [[ -z "$CLAUDE_BIN" ]]; then
     echo "error: claude not found in PATH. Set CLAUDE_BIN to override." >&2
     exit 1
@@ -47,10 +47,11 @@ if [[ "${1:-}" == "init" ]]; then
 fi
 
 # ─── load per-project config ──────────────────────────────────────────────────
-EXTRA_BIND_RO=""
-EXTRA_BIND_RW=""
-EXCLUDE_PATHS=""
-ENV_VARS=""
+# arrays: each entry is quoted independently, so paths/values with spaces survive
+EXTRA_BIND_RO=()
+EXTRA_BIND_RW=()
+EXCLUDE_PATHS=()
+ENV_VARS=()
 DOCKER=false
 DEBUG=false
 
@@ -102,10 +103,10 @@ BWRAP_ARGS+=(--bind "$HOME/.claude.json" "$HOME/.claude.json")
 BWRAP_ARGS+=(--bind "$PWD" "$PWD")
 
 # extra mounts from .cc-sandbox.conf
-for path in $EXTRA_BIND_RO; do
+for path in ${EXTRA_BIND_RO[@]+"${EXTRA_BIND_RO[@]}"}; do
     [[ -e "$path" ]] && BWRAP_ARGS+=(--ro-bind "$path" "$path")
 done
-for path in $EXTRA_BIND_RW; do
+for path in ${EXTRA_BIND_RW[@]+"${EXTRA_BIND_RW[@]}"}; do
     [[ -e "$path" ]] && BWRAP_ARGS+=(--bind "$path" "$path")
 done
 
@@ -114,7 +115,7 @@ done
 # A dir becomes an empty ephemeral tmpfs; a file is masked with read-only /dev/null
 # (reads empty, writes blocked). Limitation: only hides paths that exist at launch —
 # a file Claude creates mid-session cannot be masked retroactively.
-for path in $EXCLUDE_PATHS; do
+for path in ${EXCLUDE_PATHS[@]+"${EXCLUDE_PATHS[@]}"}; do
     [[ "$path" != /* ]] && path="$PWD/$path"
     if [[ -d "$path" ]]; then
         BWRAP_ARGS+=(--tmpfs "$path")
@@ -163,7 +164,7 @@ BWRAP_ARGS+=(--share-net)
 # env
 BWRAP_ARGS+=(--setenv HOME "$HOME")
 BWRAP_ARGS+=(--setenv USER "${USER:-$(id -un)}")
-for var in $ENV_VARS; do
+for var in ${ENV_VARS[@]+"${ENV_VARS[@]}"}; do
     BWRAP_ARGS+=(--setenv "${var%%=*}" "${var#*=}")
 done
 
@@ -174,7 +175,9 @@ BWRAP_ARGS+=(--chdir "$PWD")
 
 # ─── debug mode ──────────────────────────────────────────────────────────────
 if [[ "$DEBUG" == "true" ]]; then
-    echo "bwrap ${BWRAP_ARGS[*]} -- $CLAUDE_BIN $*" > .cc-sandbox.log
+    # umask 077: the log embeds --setenv KEY VALUE pairs from ENV_VARS, which may
+    # hold secrets — keep it 0600 so it isn't world/group-readable
+    (umask 077; echo "bwrap ${BWRAP_ARGS[*]} -- $CLAUDE_BIN $*" > .cc-sandbox.log)
     echo "debug: command written to $PWD/.cc-sandbox.log"
     exit 0
 fi

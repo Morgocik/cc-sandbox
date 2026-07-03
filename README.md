@@ -46,19 +46,26 @@ cc-sandbox -p "explain this repo"
 
 ## Configuration
 
-`cc-sandbox init` drops a `.cc-sandbox.conf` in the project root. It is sourced as bash:
+`cc-sandbox init` drops a `.cc-sandbox.conf` in the project root. It is sourced as bash;
+the list-valued settings are **bash arrays** (one quoted entry each, e.g.
+`EXTRA_BIND_RO=("/a" "/b")`), so paths and values with spaces are handled correctly:
 
 | Variable | Purpose |
 |---|---|
-| `EXTRA_BIND_RO` | Space-separated paths to mount **read-only** into the sandbox |
-| `EXTRA_BIND_RW` | Space-separated paths to mount **read-write** |
-| `EXCLUDE_PATHS` | Space-separated paths to **hide** from the sandbox (relative to the project root, or absolute). A directory becomes an empty tmpfs, a file an empty read-only mount. Only affects paths that exist at launch |
-| `ENV_VARS` | Space-separated `KEY=VALUE` pairs to set inside the sandbox |
+| `EXTRA_BIND_RO` | Array of paths to mount **read-only** into the sandbox |
+| `EXTRA_BIND_RW` | Array of paths to mount **read-write** |
+| `EXCLUDE_PATHS` | Array of paths to **hide** from the sandbox (relative to the project root, or absolute). A directory becomes an empty tmpfs, a file an empty read-only mount. Only affects paths that exist at launch |
+| `ENV_VARS` | Array of `KEY=VALUE` pairs to set inside the sandbox |
 | `DOCKER` | `true` → mount the Docker socket and `~/.docker` so `docker` / `docker compose` work inside the sandbox. **WARNING:** the Docker socket gives root-equivalent access to the host |
 | `DEBUG` | `true` → write the full `bwrap` command to `.cc-sandbox.log` and exit without launching |
 
 `init` also adds `.cc-sandbox.conf` and `.cc-sandbox.log` to the project's `.gitignore`
 (both are local/user-specific and should not be committed).
+
+> **Security:** `.cc-sandbox.conf` is `source`d as bash **on the host, before** the
+> sandbox is set up — with your full user privileges, outside any isolation. Only run
+> `cc-sandbox` in project directories you trust: a hostile `.cc-sandbox.conf` in
+> someone else's repo can execute arbitrary code on your machine.
 
 ## What the sandbox exposes
 
@@ -96,3 +103,8 @@ but network **is** shared (Claude needs to reach the API).
 To inspect the exact `bwrap` invocation without launching Claude, set `DEBUG=true` in
 `.cc-sandbox.conf` and run `cc-sandbox`. The command is written to `.cc-sandbox.log`
 in the project and the script exits.
+
+The log is created with mode `0600` because it embeds every `--setenv KEY VALUE` pair
+from `ENV_VARS` — if you put a token or API key there, its value lands in
+`.cc-sandbox.log` in plaintext. It is `.gitignore`d; delete it once you're done
+debugging rather than leaving it in the tree.
