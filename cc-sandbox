@@ -51,6 +51,7 @@ EXTRA_BIND_RO=""
 EXTRA_BIND_RW=""
 EXCLUDE_PATHS=""
 ENV_VARS=""
+DOCKER=false
 DEBUG=false
 
 if [[ -f ".cc-sandbox.conf" ]]; then
@@ -123,6 +124,32 @@ for path in $EXCLUDE_PATHS; do
         echo "cc-sandbox: warning: EXCLUDE_PATHS entry not found, NOT hidden: $path" >&2
     fi
 done
+
+# docker — opt-in: socket + CLI config (~/.docker contains credentials and plugins)
+# WARNING: access to the Docker socket is effectively equivalent to root on the host.
+if [[ "$DOCKER" == "true" ]]; then
+    _DOCKER_SOCK="${DOCKER_HOST:-}"          # default empty: DOCKER_HOST is unset for rootful docker
+    _DOCKER_SOCK="${_DOCKER_SOCK#unix://}"   # strip scheme — bwrap binds a path, not a URL
+    [[ -z "$_DOCKER_SOCK" ]] && _DOCKER_SOCK=/var/run/docker.sock
+    _DOCKER_SOCK_REAL=$(readlink -f "$_DOCKER_SOCK" 2>/dev/null || echo "$_DOCKER_SOCK")
+
+    if [[ -S "$_DOCKER_SOCK_REAL" ]]; then
+        # Mount the directory that contains the socket
+        BWRAP_ARGS+=(--dir "$(dirname "$_DOCKER_SOCK_REAL")")
+        BWRAP_ARGS+=(--bind "$_DOCKER_SOCK_REAL" "$_DOCKER_SOCK_REAL")
+
+        # Recreate /var/run symlink (modern Linux: /var/run -> /run)
+        if [[ -L /var/run ]]; then
+            BWRAP_ARGS+=(--dir /var)
+            BWRAP_ARGS+=(--symlink "$(readlink /var/run)" /var/run)
+        fi
+    else
+        echo "cc-sandbox: warning: DOCKER=true but no socket found at $_DOCKER_SOCK_REAL" >&2
+    fi
+
+    mkdir -p "$HOME/.docker"
+    BWRAP_ARGS+=(--bind "$HOME/.docker" "$HOME/.docker")
+fi
 
 # /proc /dev /tmp
 BWRAP_ARGS+=(--proc /proc)

@@ -54,6 +54,7 @@ cc-sandbox -p "explain this repo"
 | `EXTRA_BIND_RW` | Space-separated paths to mount **read-write** |
 | `EXCLUDE_PATHS` | Space-separated paths to **hide** from the sandbox (relative to the project root, or absolute). A directory becomes an empty tmpfs, a file an empty read-only mount. Only affects paths that exist at launch |
 | `ENV_VARS` | Space-separated `KEY=VALUE` pairs to set inside the sandbox |
+| `DOCKER` | `true` → mount the Docker socket and `~/.docker` so `docker` / `docker compose` work inside the sandbox. **WARNING:** the Docker socket gives root-equivalent access to the host |
 | `DEBUG` | `true` → write the full `bwrap` command to `.cc-sandbox.log` and exit without launching |
 
 `init` also adds `.cc-sandbox.conf` and `.cc-sandbox.log` to the project's `.gitignore`
