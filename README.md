@@ -56,6 +56,8 @@ the list-valued settings are **bash arrays** (one quoted entry each, e.g.
 | `EXTRA_BIND_RW` | Array of paths to mount **read-write** |
 | `EXCLUDE_PATHS` | Array of paths to **hide** from the sandbox (relative to the project root, or absolute). A directory becomes an empty tmpfs, a file an empty read-only mount. Only affects paths that exist at launch |
 | `ENV_VARS` | Array of `KEY=VALUE` pairs to set inside the sandbox |
+| `AUTO_UPDATE` | `true` (default) → run `claude update` on the host before launching. `false` → never update automatically |
+| `UPDATE_CHECK_HOURS` | Minimum hours between update checks (default `24`) |
 | `DOCKER` | `true` → mount the Docker socket and `~/.docker` so `docker` / `docker compose` work inside the sandbox. **WARNING:** the Docker socket gives root-equivalent access to the host |
 | `DEBUG` | `true` → write the full `bwrap` command to `.cc-sandbox.log` and exit without launching |
 
@@ -81,6 +83,7 @@ Everything below is the *complete* list of what Claude can see. Read-only unless
 | `/etc/hosts` | ro | Host/localhost name resolution | Optional — degrades gracefully |
 | `/etc/localtime` | ro | Local timezone — without it git commits inside the sandbox are stamped UTC instead of your local offset | Optional — falls back to UTC |
 | `/etc/passwd`, `/etc/group` | ro | UID→name lookups; some tools (`git`) warn without an entry | Optional but recommended |
+| `~/.local/share/claude`, `~/.local/bin/claude` | ro | Claude's own binary and its version store — read-only so the agent cannot rewrite the executable your host runs. See [Updates](#updates) | **Yes** — this is the binary being launched |
 | `~/.claude` | **rw** | Claude's state: **auth** (`.credentials.json`), sessions, history, projects, cache, plugins, memory | **Yes** — without it Claude is logged out and stateless |
 | `~/.claude.json` | **rw** | Config & metadata: `userID`, account info, onboarding flags, per-project trust & history | **Yes** for a seamless experience (not auth — that lives in `~/.claude`) |
 | `~/.gitconfig`, `~/.config/git` | ro | Global git identity & config — Claude shells out to `git`; without it commits fail with "Author identity unknown" | Optional — only if it exists on the host |
@@ -97,6 +100,28 @@ covers paths that exist when the sandbox launches.
 
 The sandbox runs with `--unshare-all --share-net`: isolated PID/IPC/etc. namespaces,
 but network **is** shared (Claude needs to reach the API).
+
+## Updates
+
+Claude's native updater writes the new build into `~/.local/share/claude/versions/`
+and re-points the `~/.local/bin/claude` symlink at it. Both live in the read-only part
+of the sandbox, so an update started from inside a session always fails — and it fails
+silently, leaving `"status":"install_failed"` in `~/.claude/.last-update-result.json`
+while the session keeps running an increasingly stale build.
+
+So the launcher updates on the host instead. Before any mounts are built it runs
+`claude update`, at most once every `UPDATE_CHECK_HOURS` (default 24, tracked by a
+stamp file in `~/.cache/cc-sandbox/`). The symlink is resolved when `bwrap` mounts it,
+so a version installed by that check is the one the session gets. A failed check —
+offline, release channel down — prints a warning and launches the installed version;
+it does not block the session. Inside the sandbox `DISABLE_AUTOUPDATER=1` is set, so
+Claude does not retry an update that cannot succeed there.
+
+Both the installation and the stamp file are per-user, not per-project: the interval
+counts once across every project you launch, and `AUTO_UPDATE=false` only suppresses
+checks started from that one project — any other project still updates the shared
+binary. To hold a version, set it everywhere and update by hand with `claude update`
+from a normal host terminal.
 
 ## Debug mode
 

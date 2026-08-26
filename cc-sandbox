@@ -54,10 +54,29 @@ EXCLUDE_PATHS=()
 ENV_VARS=()
 DOCKER=false
 DEBUG=false
+AUTO_UPDATE=true
+UPDATE_CHECK_HOURS=24
 
 if [[ -f ".cc-sandbox.conf" ]]; then
     # shellcheck source=/dev/null
     source ".cc-sandbox.conf"
+fi
+
+# ─── update, on the host ──────────────────────────────────────────────────────
+# Claude's updater rewrites the installation, which is mounted read-only below — so it
+# can only run out here, and only before the mounts are built.
+UPDATE_STAMP="${XDG_CACHE_HOME:-$HOME/.cache}/cc-sandbox/last-update-check"
+
+if [[ "$AUTO_UPDATE" == "true" && "$DEBUG" != "true" ]]; then
+    _stamp_mtime=$(stat -c %Y "$UPDATE_STAMP" 2>/dev/null || echo 0)
+    if (( $(date +%s) - _stamp_mtime >= UPDATE_CHECK_HOURS * 3600 )); then
+        mkdir -p "$(dirname "$UPDATE_STAMP")"
+        # stamp first, so a failed check waits for the next interval instead of
+        # retrying on every launch
+        touch "$UPDATE_STAMP"
+        "$CLAUDE_BIN" update ||
+            echo "cc-sandbox: warning: update check failed, launching the installed version" >&2
+    fi
 fi
 
 # ─── build bwrap args ─────────────────────────────────────────────────────────
@@ -164,6 +183,8 @@ BWRAP_ARGS+=(--share-net)
 # env
 BWRAP_ARGS+=(--setenv HOME "$HOME")
 BWRAP_ARGS+=(--setenv USER "${USER:-$(id -un)}")
+# set before ENV_VARS so a user override still wins
+BWRAP_ARGS+=(--setenv DISABLE_AUTOUPDATER 1)
 for var in ${ENV_VARS[@]+"${ENV_VARS[@]}"}; do
     BWRAP_ARGS+=(--setenv "${var%%=*}" "${var#*=}")
 done
