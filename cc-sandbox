@@ -204,6 +204,12 @@ LOCALTIME="$(readlink -f /etc/localtime 2>/dev/null || echo /etc/localtime)"
 [[ -e /etc/pki ]]       && BWRAP_ARGS+=(--ro-bind /etc/pki /etc/pki)
 [[ -e /etc/passwd ]]    && BWRAP_ARGS+=(--ro-bind /etc/passwd /etc/passwd)
 [[ -e /etc/group ]]     && BWRAP_ARGS+=(--ro-bind /etc/group /etc/group)
+# /etc/alternatives — update-alternatives symlink farm; without it /usr/bin/awk,
+# which, vi, cc and ~60 more dangle, since they point through this directory
+[[ -e /etc/alternatives ]] && BWRAP_ARGS+=(--ro-bind /etc/alternatives /etc/alternatives)
+# /etc/os-release — install scripts piped from curl source this path to pick a
+# distro repo or build; /usr/lib/os-release holds the same text but nothing looks there
+[[ -e /etc/os-release ]] && BWRAP_ARGS+=(--ro-bind /etc/os-release /etc/os-release)
 
 # claude — read only (binary + runtime)
 [[ -d "$CLAUDE_SHARE" ]] && BWRAP_ARGS+=(--ro-bind "$CLAUDE_SHARE" "$CLAUDE_SHARE")

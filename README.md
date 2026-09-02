@@ -106,6 +106,8 @@ Everything below is the *complete* list of what Claude can see. Read-only unless
 | `/etc/hosts` | ro | Host/localhost name resolution | Optional — degrades gracefully |
 | `/etc/localtime` | ro | Local timezone — without it git commits inside the sandbox are stamped UTC instead of your local offset | Optional — falls back to UTC |
 | `/etc/passwd`, `/etc/group` | ro | UID→name lookups; some tools (`git`) warn without an entry | Optional but recommended |
+| `/etc/alternatives` | ro | `update-alternatives` symlink farm — on Debian/Ubuntu `awk`, `which`, `vi`, `cc`, `editor`, `pager` and ~60 more are symlinks through it; without it they dangle with `command not found` | Optional — skipped on distros without it |
+| `/etc/os-release` | ro | Distro identification — install scripts (Docker, NodeSource, rustup, nvm) source it to pick a repo or binary | Optional — such scripts fail or pick the wrong build without it |
 | `~/.local/share/claude`, `~/.local/bin/claude` | ro | Claude's own binary and its version store — read-only so the agent cannot rewrite the executable your host runs. See [Updates](#updates) | **Yes** — this is the binary being launched |
 | `~/.claude` | **rw** | Claude's state: **auth** (`.credentials.json`), sessions, history, projects, cache, plugins, memory | **Yes** — without it Claude is logged out and stateless |
 | `~/.claude.json` | **rw** | Config & metadata: `userID`, account info, onboarding flags, per-project trust & history | **Yes** for a seamless experience (not auth — that lives in `~/.claude`) |
