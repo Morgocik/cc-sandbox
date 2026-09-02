@@ -1,0 +1,13 @@
+# cc-sandbox user configuration
+# Lives at ~/.config/cc-sandbox/config and holds the defaults for every project you
+# launch; a project's .cc-sandbox.conf overrides whatever it sets itself.
+
+# Updates — one Claude installation serves every sandbox, and its updater cannot run
+# inside one, where the installation is mounted read-only. So the launcher checks the
+# host installation against the release channel before any mounts are built, at most
+# once every UPDATE_CHECK_HOURS, and offers to install a newer build.
+#
+# AUTO_UPDATE=false leaves the installed version alone; update it yourself with
+# `claude update` from a normal terminal.
+# AUTO_UPDATE=true
+# UPDATE_CHECK_HOURS=24

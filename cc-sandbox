@@ -3,6 +3,7 @@ set -euo pipefail
 
 # ─── paths ────────────────────────────────────────────────────────────────────
 TEMPLATES_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/cc-sandbox"
+USER_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/cc-sandbox/config"
 
 if ! command -v bwrap >/dev/null 2>&1; then
     echo "error: bwrap not found. Install the 'bubblewrap' package." >&2
@@ -46,7 +47,7 @@ if [[ "${1:-}" == "init" ]]; then
     exit 0
 fi
 
-# ─── load per-project config ──────────────────────────────────────────────────
+# ─── load config ──────────────────────────────────────────────────────────────
 # arrays: each entry is quoted independently, so paths/values with spaces survive
 EXTRA_BIND_RO=()
 EXTRA_BIND_RW=()
@@ -57,6 +58,12 @@ DEBUG=false
 AUTO_UPDATE=true
 UPDATE_CHECK_HOURS=24
 
+# user config holds the defaults for every project; the project file overrides them
+if [[ -f "$USER_CONFIG" ]]; then
+    # shellcheck source=/dev/null
+    source "$USER_CONFIG"
+fi
+
 if [[ -f ".cc-sandbox.conf" ]]; then
     # shellcheck source=/dev/null
     source ".cc-sandbox.conf"
@@ -66,6 +73,87 @@ fi
 # Claude's updater rewrites the installation, which is mounted read-only below — so it
 # can only run out here, and only before the mounts are built.
 UPDATE_STAMP="${XDG_CACHE_HOME:-$HOME/.cache}/cc-sandbox/last-update-check"
+RELEASES_URL="https://downloads.claude.ai/claude-code-releases"
+
+# The updater downloads a build in silence, so tick a clock to show nothing has hung.
+# Stdout stays Claude's, so the clock — like every launcher message — goes to stderr.
+ERASE_LINE=""
+[[ -t 2 ]] && ERASE_LINE=$'\r\033[K'
+
+update_ticker() {
+    local seconds=0
+    while sleep 1; do
+        seconds=$((seconds + 1))
+        printf '%scc-sandbox: still working... %d:%02d' \
+            "$ERASE_LINE" "$((seconds / 60))" "$((seconds % 60))" >&2
+    done
+}
+
+# Which version counts as current depends on the release channel, so follow the setting
+# the updater itself reads; later files take precedence, as they do for Claude.
+release_channel() {
+    local file value channel=""
+    for file in "$HOME/.claude/settings.json" \
+                "$HOME/.claude/settings.local.json" \
+                /etc/claude-code/managed-settings.json; do
+        [[ -f "$file" ]] || continue
+        value=$(sed -n \
+            's/.*"autoUpdatesChannel"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+            "$file" | head -1)
+        [[ -n "$value" ]] && channel="$value"
+    done
+    printf '%s' "${channel:-stable}"
+}
+
+# Prints nothing when the check does not land.
+available_version() {
+    local version
+    command -v curl >/dev/null 2>&1 || return 0
+    version=$(curl -fs --max-time 5 "$RELEASES_URL/$(release_channel)" |
+        tr -d '[:space:]' || true)
+    if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+        printf '%s' "$version"
+    fi
+}
+
+# `claude update` never installs an older build, so only a channel version above the
+# installed one is worth asking about.
+version_gt() {
+    [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" == "$1" ]]
+}
+
+confirm_update() {
+    local reply
+    if [[ ! -t 0 || ! -t 2 ]]; then
+        echo "cc-sandbox: updating Claude, this can take a few minutes" >&2
+        return 0
+    fi
+    read -r -p \
+        "cc-sandbox: update Claude now? the download takes a few minutes [Y/n] " reply
+    [[ ! "$reply" =~ ^[Nn] ]]
+}
+
+run_update() {
+    local ticker_pid="" line
+    if [[ -n "$ERASE_LINE" ]]; then
+        update_ticker &
+        ticker_pid=$!
+        # a background job ignores SIGINT, so Ctrl-C alone would leave the clock running
+        trap 'kill "$ticker_pid" 2>/dev/null; exit 130' INT TERM
+        trap 'kill "$ticker_pid" 2>/dev/null' EXIT
+    fi
+    # relayed line by line so each line of the updater's output erases the clock
+    "$CLAUDE_BIN" update 2>&1 | while IFS= read -r line; do
+        printf '%s%s\n' "$ERASE_LINE" "$line" >&2
+    done ||
+        echo "cc-sandbox: warning: update failed, launching the installed version" >&2
+    if [[ -n "$ticker_pid" ]]; then
+        trap - INT TERM EXIT
+        kill "$ticker_pid" 2>/dev/null || true
+        wait "$ticker_pid" 2>/dev/null || true
+        printf '%s' "$ERASE_LINE" >&2
+    fi
+}
 
 if [[ "$AUTO_UPDATE" == "true" && "$DEBUG" != "true" ]]; then
     _stamp_mtime=$(stat -c %Y "$UPDATE_STAMP" 2>/dev/null || echo 0)
@@ -74,8 +162,24 @@ if [[ "$AUTO_UPDATE" == "true" && "$DEBUG" != "true" ]]; then
         # stamp first, so a failed check waits for the next interval instead of
         # retrying on every launch
         touch "$UPDATE_STAMP"
-        "$CLAUDE_BIN" update ||
-            echo "cc-sandbox: warning: update check failed, launching the installed version" >&2
+
+        # a few bytes here spare both the prompt and the wait when there is nothing
+        # to fetch
+        _installed=$("$CLAUDE_BIN" --version 2>/dev/null || true)
+        _installed=${_installed%% *}
+        _available=$(available_version)
+
+        if [[ -z "$_installed" || -z "$_available" ]]; then
+            echo "cc-sandbox: warning: could not check for Claude updates," \
+                "launching the installed version" >&2
+        elif version_gt "$_available" "$_installed"; then
+            echo "cc-sandbox: Claude $_available is available ($_installed installed)" >&2
+            if confirm_update; then
+                run_update
+            else
+                echo "cc-sandbox: launching the installed version" >&2
+            fi
+        fi
     fi
 fi
 

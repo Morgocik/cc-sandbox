@@ -17,6 +17,8 @@ mounted — so it cannot be touched, leaked, or deleted.
   (Debian/Ubuntu: `apt install bubblewrap`, Fedora: `dnf install bubblewrap`,
   Arch: `pacman -S bubblewrap`)
 - `claude` — the Claude Code CLI, on your `PATH` (or point `CLAUDE_BIN` at it)
+- `curl` — optional; the launcher uses it to check for Claude updates before launching
+  (see [Updates](#updates)). Without it the check is skipped
 
 ## Install
 
@@ -25,9 +27,11 @@ mounted — so it cannot be touched, leaked, or deleted.
 ```
 
 The installer verifies that `bwrap` and `claude` are present (and tells you how to
-install them if not), then copies `cc-sandbox` to `~/.local/bin` and the config
-template to `$XDG_DATA_HOME/cc-sandbox` (default `~/.local/share/cc-sandbox`).
-Make sure `~/.local/bin` is on your `PATH`.
+install them if not), warns when `curl` is missing, then copies `cc-sandbox` to
+`~/.local/bin` and the config template to `$XDG_DATA_HOME/cc-sandbox` (default
+`~/.local/share/cc-sandbox`). It also writes `~/.config/cc-sandbox/config` for your
+per-user settings, leaving an existing one untouched. Make sure `~/.local/bin` is on
+your `PATH`.
 
 ## Usage
 
@@ -46,6 +50,11 @@ cc-sandbox -p "explain this repo"
 
 ## Configuration
 
+Settings live in two files: your user config sets the defaults for every project, and
+each project's own file overrides whatever it needs to.
+
+### Per project
+
 `cc-sandbox init` drops a `.cc-sandbox.conf` in the project root. It is sourced as bash;
 the list-valued settings are **bash arrays** (one quoted entry each, e.g.
 `EXTRA_BIND_RO=("/a" "/b")`), so paths and values with spaces are handled correctly:
@@ -56,8 +65,6 @@ the list-valued settings are **bash arrays** (one quoted entry each, e.g.
 | `EXTRA_BIND_RW` | Array of paths to mount **read-write** |
 | `EXCLUDE_PATHS` | Array of paths to **hide** from the sandbox (relative to the project root, or absolute). A directory becomes an empty tmpfs, a file an empty read-only mount. Only affects paths that exist at launch |
 | `ENV_VARS` | Array of `KEY=VALUE` pairs to set inside the sandbox |
-| `AUTO_UPDATE` | `true` (default) → run `claude update` on the host before launching. `false` → never update automatically |
-| `UPDATE_CHECK_HOURS` | Minimum hours between update checks (default `24`) |
 | `DOCKER` | `true` → mount the Docker socket and `~/.docker` so `docker` / `docker compose` work inside the sandbox. **WARNING:** the Docker socket gives root-equivalent access to the host |
 | `DEBUG` | `true` → write the full `bwrap` command to `.cc-sandbox.log` and exit without launching |
 
@@ -68,6 +75,22 @@ the list-valued settings are **bash arrays** (one quoted entry each, e.g.
 > sandbox is set up — with your full user privileges, outside any isolation. Only run
 > `cc-sandbox` in project directories you trust: a hostile `.cc-sandbox.conf` in
 > someone else's repo can execute arbitrary code on your machine.
+
+### Per user
+
+`~/.config/cc-sandbox/config` (or `$XDG_CONFIG_HOME`) is written by the installer and
+holds the defaults for every project you launch. It is sourced before the project's
+`.cc-sandbox.conf`, so a project overrides whatever it sets itself; any variable from
+the table above is valid here too. Its own concern is updates, which replace one
+Claude installation shared by every sandbox:
+
+| Variable | Purpose |
+|---|---|
+| `AUTO_UPDATE` | `true` (default) → check for a newer Claude on the host before launching, and offer to install it. `false` → leave the installed version alone |
+| `UPDATE_CHECK_HOURS` | Minimum hours between update checks (default `24`) |
+
+Both can be set per project as well — `AUTO_UPDATE=false` in one `.cc-sandbox.conf`
+keeps that project from touching the version while the others keep checking.
 
 ## What the sandbox exposes
 
@@ -109,19 +132,32 @@ of the sandbox, so an update started from inside a session always fails — and 
 silently, leaving `"status":"install_failed"` in `~/.claude/.last-update-result.json`
 while the session keeps running an increasingly stale build.
 
-So the launcher updates on the host instead. Before any mounts are built it runs
-`claude update`, at most once every `UPDATE_CHECK_HOURS` (default 24, tracked by a
-stamp file in `~/.cache/cc-sandbox/`). The symlink is resolved when `bwrap` mounts it,
-so a version installed by that check is the one the session gets. A failed check —
-offline, release channel down — prints a warning and launches the installed version;
-it does not block the session. Inside the sandbox `DISABLE_AUTOUPDATER=1` is set, so
-Claude does not retry an update that cannot succeed there.
+So the launcher updates on the host instead. Before any mounts are built it asks the
+release channel which version is current — the channel is `autoUpdatesChannel` from
+`~/.claude/settings.json`, `~/.claude/settings.local.json` or
+`/etc/claude-code/managed-settings.json`, later files winning, `stable` when none sets
+it — at most once every `UPDATE_CHECK_HOURS` (default 24, tracked by a stamp file in
+`~/.cache/cc-sandbox/`). Unless the channel reports a version above the installed one
+the launch proceeds untouched; a build ahead of its channel (`latest` installed while
+`stable` is checked) is left alone. Otherwise the launcher asks whether to update now,
+and runs `claude update` on a yes; declining launches the installed version and asks
+again after the interval. The symlink is resolved when `bwrap` mounts it, so a version
+installed by that check is the one the session gets.
 
-Both the installation and the stamp file are per-user, not per-project: the interval
-counts once across every project you launch, and `AUTO_UPDATE=false` only suppresses
-checks started from that one project — any other project still updates the shared
-binary. To hold a version, set it everywhere and update by hand with `claude update`
-from a normal host terminal.
+The native installer downloads a build of several hundred megabytes and prints nothing
+while it does, so the launcher relays the updater's output with a running clock beneath
+it — a wait that long otherwise reads as a hang. Without a terminal (cron, scripts)
+there is no prompt and no clock; the update just runs. A failed check — offline,
+release channel down — prints a warning and launches the installed version; it does not
+block the session. Inside the sandbox `DISABLE_AUTOUPDATER=1` is set, so Claude does
+not retry an update that cannot succeed there.
+
+The installation and the stamp file are shared by every project, so the interval counts
+once across all of them: a project with `UPDATE_CHECK_HOURS=1` makes the check hourly
+for the whole machine, and projects with a longer interval simply find it already done.
+`AUTO_UPDATE=false` in `~/.config/cc-sandbox/config` holds the installed version
+everywhere, in one project's `.cc-sandbox.conf` just there. Update by hand with
+`claude update` from a normal host terminal.
 
 ## Debug mode
 
