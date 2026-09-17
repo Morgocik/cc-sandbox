@@ -112,6 +112,8 @@ Everything below is the *complete* list of what Claude can see. Read-only unless
 | `~/.claude` | **rw** | Claude's state: **auth** (`.credentials.json`), sessions, history, projects, cache, plugins, memory | **Yes** — without it Claude is logged out and stateless |
 | `~/.claude.json` | **rw** | Config & metadata: `userID`, account info, onboarding flags, per-project trust & history | **Yes** for a seamless experience (not auth — that lives in `~/.claude`) |
 | `~/.gitconfig`, `~/.config/git` | ro | Global git identity & config — Claude shells out to `git`; without it commits fail with "Author identity unknown" | Optional — only if it exists on the host |
+| `$SSH_AUTH_SOCK` | ro | SSH agent socket — `git fetch`/`push` over SSH authenticate through the host agent; private keys are never mounted. While the agent holds a key, anything in the sandbox can authenticate as you over SSH | Optional — only if the agent is running; needs a loaded key (`ssh-add -l`) |
+| `~/.ssh/known_hosts` | ro | Verified host keys — without it every SSH remote fails with "Host key verification failed". Read-only, so a host missing from it is rejected, not trusted on first use | Optional — only if it exists on the host |
 | `$PWD` | **rw** | The project you're working on | **Yes** — the whole point |
 | `/proc` | proc | Process filesystem — required by Node and many tools | **Yes** |
 | `/dev` | dev | Minimal device nodes (`/dev/null`, `/dev/urandom`, tty) | **Yes** |
@@ -125,6 +127,10 @@ covers paths that exist when the sandbox launches.
 
 The sandbox runs with `--unshare-all --share-net`: isolated PID/IPC/etc. namespaces,
 but network **is** shared (Claude needs to reach the API).
+
+`SSH_ASKPASS` and `SSH_ASKPASS_REQUIRE` are removed from the environment: the sandbox
+has no display, so a graphical askpass could only fail. A prompt ssh would show (an
+unknown host key, a locked key) ends in ssh's own error instead.
 
 ## Updates
 

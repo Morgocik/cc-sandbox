@@ -228,6 +228,14 @@ BWRAP_ARGS+=(--bind "$HOME/.claude.json" "$HOME/.claude.json")
 [[ -f "$HOME/.gitconfig" ]]   && BWRAP_ARGS+=(--ro-bind "$HOME/.gitconfig" "$HOME/.gitconfig")
 [[ -d "$HOME/.config/git" ]]  && BWRAP_ARGS+=(--ro-bind "$HOME/.config/git" "$HOME/.config/git")
 
+# ssh — the agent socket, not the keys: git over SSH can authenticate while private
+# keys stay on the host. known_hosts is read-only, so an unknown host fails
+# verification instead of being trusted on first use.
+[[ -n "${SSH_AUTH_SOCK:-}" && -S "$SSH_AUTH_SOCK" ]] \
+    && BWRAP_ARGS+=(--ro-bind "$SSH_AUTH_SOCK" "$SSH_AUTH_SOCK")
+[[ -f "$HOME/.ssh/known_hosts" ]] \
+    && BWRAP_ARGS+=(--ro-bind "$HOME/.ssh/known_hosts" "$HOME/.ssh/known_hosts")
+
 # project — read/write
 BWRAP_ARGS+=(--bind "$PWD" "$PWD")
 
@@ -295,6 +303,9 @@ BWRAP_ARGS+=(--setenv HOME "$HOME")
 BWRAP_ARGS+=(--setenv USER "${USER:-$(id -un)}")
 # set before ENV_VARS so a user override still wins
 BWRAP_ARGS+=(--setenv DISABLE_AUTOUPDATER 1)
+# a graphical askpass (ksshaskpass, ssh-askpass-gnome) cannot reach a display from
+# here; without one ssh and git fail with their own error instead of Qt/GTK noise
+BWRAP_ARGS+=(--unsetenv SSH_ASKPASS --unsetenv SSH_ASKPASS_REQUIRE)
 for var in ${ENV_VARS[@]+"${ENV_VARS[@]}"}; do
     BWRAP_ARGS+=(--setenv "${var%%=*}" "${var#*=}")
 done
