@@ -30,14 +30,15 @@ The installer verifies that `bwrap` and `claude` are present (and tells you how 
 install them if not), warns when `curl` is missing, then copies `cc-sandbox` to
 `~/.local/bin` and the config template to `$XDG_DATA_HOME/cc-sandbox` (default
 `~/.local/share/cc-sandbox`). It also writes `~/.config/cc-sandbox/config` for your
-per-user settings, leaving an existing one untouched. Make sure `~/.local/bin` is on
-your `PATH`.
+per-user settings, leaving an existing one untouched, and adds `.cc-sandbox.conf` and
+`.cc-sandbox.log` to your global gitignore (`core.excludesFile` if set, otherwise
+`~/.config/git/ignore`). Make sure `~/.local/bin` is on your `PATH`.
 
 ## Usage
 
 ```sh
 cd your-project
-cc-sandbox init     # one-time: drop .cc-sandbox.conf, update .gitignore
+cc-sandbox init     # one-time: drop .cc-sandbox.conf
 cc-sandbox          # launch Claude Code, sandboxed
 ```
 
@@ -68,8 +69,11 @@ the list-valued settings are **bash arrays** (one quoted entry each, e.g.
 | `DOCKER` | `true` → mount the Docker socket and `~/.docker` so `docker` / `docker compose` work inside the sandbox. **WARNING:** the Docker socket gives root-equivalent access to the host |
 | `DEBUG` | `true` → write the full `bwrap` command to `.cc-sandbox.log` and exit without launching |
 
-`init` also adds `.cc-sandbox.conf` and `.cc-sandbox.log` to the project's `.gitignore`
-(both are local/user-specific and should not be committed).
+`.cc-sandbox.conf` and `.cc-sandbox.log` are local and may hold secrets, so the installer
+puts them in your global gitignore; the project's own `.gitignore` is never touched.
+`init` warns when git does not ignore them — re-run `./install.sh`, or add them to an
+ignore file if the repo sets its own `core.excludesFile`. To share a config on purpose,
+commit it with `git add -f .cc-sandbox.conf`.
 
 > **Security:** `.cc-sandbox.conf` is `source`d as bash **on the host, before** the
 > sandbox is set up — with your full user privileges, outside any isolation. Only run
@@ -112,6 +116,7 @@ Everything below is the *complete* list of what Claude can see. Read-only unless
 | `~/.claude` | **rw** | Claude's state: **auth** (`.credentials.json`), sessions, history, projects, cache, plugins, memory | **Yes** — without it Claude is logged out and stateless |
 | `~/.claude.json` | **rw** | Config & metadata: `userID`, account info, onboarding flags, per-project trust & history | **Yes** for a seamless experience (not auth — that lives in `~/.claude`) |
 | `~/.gitconfig`, `~/.config/git` | ro | Global git identity & config — Claude shells out to `git`; without it commits fail with "Author identity unknown" | Optional — only if it exists on the host |
+| Global gitignore | ro | The file `core.excludesFile` points to in your global git config, when it lies outside `~/.config/git` — without it git inside the sandbox ignores none of its patterns | Optional — only if it exists on the host |
 | `$SSH_AUTH_SOCK` | ro | SSH agent socket — `git fetch`/`push` over SSH authenticate through the host agent; private keys are never mounted. While the agent holds a key, anything in the sandbox can authenticate as you over SSH | Optional — only if the agent is running; needs a loaded key (`ssh-add -l`) |
 | `~/.ssh/known_hosts` | ro | Verified host keys — without it every SSH remote fails with "Host key verification failed". Read-only, so a host missing from it is rejected, not trusted on first use | Optional — only if it exists on the host |
 | `$PWD` | **rw** | The project you're working on | **Yes** — the whole point |
@@ -175,5 +180,5 @@ in the project and the script exits.
 
 The log is created with mode `0600` because it embeds every `--setenv KEY VALUE` pair
 from `ENV_VARS` — if you put a token or API key there, its value lands in
-`.cc-sandbox.log` in plaintext. It is `.gitignore`d; delete it once you're done
-debugging rather than leaving it in the tree.
+`.cc-sandbox.log` in plaintext. The installer adds it to your global gitignore;
+delete it once you're done debugging rather than leaving it in the tree.

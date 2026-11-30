@@ -56,6 +56,28 @@ else
     echo "  [ok]   $USER_CONFIG"
 fi
 
+# ─── global gitignore ─────────────────────────────────────────────────────────
+if command -v git >/dev/null 2>&1; then
+    # without core.excludesFile git reads this default on its own, no config needed
+    GIT_IGNORE=$(git config --global --includes --type=path --get core.excludesFile || true)
+    GIT_IGNORE="${GIT_IGNORE:-${XDG_CONFIG_HOME:-$HOME/.config}/git/ignore}"
+
+    for entry in .cc-sandbox.conf .cc-sandbox.log; do
+        if grep -qxF "$entry" "$GIT_IGNORE" 2>/dev/null; then
+            echo "  [skip] $GIT_IGNORE ($entry already present)"
+        elif mkdir -p "$(dirname "$GIT_IGNORE")" && {
+            # don't glue the entry onto an unterminated last line
+            [[ -z "$(tail -c1 "$GIT_IGNORE" 2>/dev/null)" ]] || echo >> "$GIT_IGNORE"
+        } && echo "$entry" >> "$GIT_IGNORE"; then
+            echo "  [ok]   $GIT_IGNORE ($entry)"
+        else
+            echo "  [warn] could not add $entry to $GIT_IGNORE" >&2
+        fi
+    done
+else
+    echo "  [warn] git not found, global gitignore not updated" >&2
+fi
+
 # ─── PATH check ────────────────────────────────────────────────────────────────
 case ":$PATH:" in
     *":$BIN_DIR:"*) ;;

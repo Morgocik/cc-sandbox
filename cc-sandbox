@@ -29,19 +29,16 @@ if [[ "${1:-}" == "init" ]]; then
         echo "  [ok]   .cc-sandbox.conf"
     fi
 
-    # .gitignore — append cc-sandbox entries if not already present
-    _gitignore_append() {
-        if ! grep -qxF "$1" .gitignore 2>/dev/null; then
-            # if the file doesn't end in a newline, add one so we don't glue onto the last line
-            [[ -n "$(tail -c1 .gitignore 2>/dev/null)" ]] && echo >> .gitignore
-            echo "$1" >> .gitignore
-            echo "  [ok]   .gitignore ($1)"
-        else
-            echo "  [skip] .gitignore ($1 already present)"
-        fi
-    }
-    _gitignore_append '.cc-sandbox.conf'
-    _gitignore_append '.cc-sandbox.log'
+    # may hold secrets, and the global gitignore entry can be missing or overridden
+    if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        for _file in .cc-sandbox.conf .cc-sandbox.log; do
+            # --no-index: a config tracked on purpose is no reason to warn
+            if ! git check-ignore -q --no-index "$_file"; then
+                echo "  [warn] $_file is not ignored by git; re-run install.sh" \
+                    "or add it to an ignore file" >&2
+            fi
+        done
+    fi
 
     echo "Done. Edit .cc-sandbox.conf to adjust mounts and environment variables."
     exit 0
@@ -227,6 +224,11 @@ BWRAP_ARGS+=(--bind "$HOME/.claude.json" "$HOME/.claude.json")
 # this, commits fail with "Author identity unknown")
 [[ -f "$HOME/.gitconfig" ]]   && BWRAP_ARGS+=(--ro-bind "$HOME/.gitconfig" "$HOME/.gitconfig")
 [[ -d "$HOME/.config/git" ]]  && BWRAP_ARGS+=(--ro-bind "$HOME/.config/git" "$HOME/.config/git")
+# the global gitignore may live outside ~/.config/git; unmounted, its rules are silently lost
+GIT_IGNORE=$(git config --global --includes --type=path --get core.excludesFile 2>/dev/null || true)
+GIT_IGNORE="${GIT_IGNORE:-${XDG_CONFIG_HOME:-$HOME/.config}/git/ignore}"
+[[ -f "$GIT_IGNORE" && "$GIT_IGNORE" != "$HOME/.config/git/"* ]] \
+    && BWRAP_ARGS+=(--ro-bind "$GIT_IGNORE" "$GIT_IGNORE")
 
 # ssh — the agent socket, not the keys: git over SSH can authenticate while private
 # keys stay on the host. known_hosts is read-only, so an unknown host fails
