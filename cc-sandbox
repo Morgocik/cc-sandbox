@@ -208,6 +208,10 @@ LOCALTIME="$(readlink -f /etc/localtime 2>/dev/null || echo /etc/localtime)"
 # distro repo or build; /usr/lib/os-release holds the same text but nothing looks there
 [[ -e /etc/os-release ]] && BWRAP_ARGS+=(--ro-bind /etc/os-release /etc/os-release)
 
+# /tmp — before every mount that may lie under it (ssh agent socket, project, extra
+# binds), or the tmpfs would hide them
+BWRAP_ARGS+=(--tmpfs /tmp)
+
 # claude — read only (binary + runtime)
 [[ -d "$CLAUDE_SHARE" ]] && BWRAP_ARGS+=(--ro-bind "$CLAUDE_SHARE" "$CLAUDE_SHARE")
 BWRAP_ARGS+=(--ro-bind "$CLAUDE_BIN" "$CLAUDE_BIN")
@@ -291,10 +295,9 @@ if [[ "$DOCKER" == "true" ]]; then
     BWRAP_ARGS+=(--bind "$HOME/.docker" "$HOME/.docker")
 fi
 
-# /proc /dev /tmp
+# /proc /dev
 BWRAP_ARGS+=(--proc /proc)
 BWRAP_ARGS+=(--dev /dev)
-BWRAP_ARGS+=(--tmpfs /tmp)
 
 # namespaces
 BWRAP_ARGS+=(--unshare-all)
