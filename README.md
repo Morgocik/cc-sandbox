@@ -113,11 +113,13 @@ Everything below is the *complete* list of what Claude can see. Read-only unless
 | `/etc/alternatives` | ro | `update-alternatives` symlink farm — on Debian/Ubuntu `awk`, `which`, `vi`, `cc`, `editor`, `pager` and ~60 more are symlinks through it; without it they dangle with `command not found` | Optional — skipped on distros without it |
 | `/etc/os-release` | ro | Distro identification — install scripts (Docker, NodeSource, rustup, nvm) source it to pick a repo or binary | Optional — such scripts fail or pick the wrong build without it |
 | `~/.local/share/claude`, `~/.local/bin/claude` | ro | Claude's own binary and its version store — read-only so the agent cannot rewrite the executable your host runs. See [Updates](#updates) | **Yes** — this is the binary being launched |
-| `~/.claude` | **rw** | Claude's state: **auth** (`.credentials.json`), sessions, history, projects, cache, plugins, memory | **Yes** — without it Claude is logged out and stateless |
+| `~/.claude` | **rw** | Claude's state: **auth** (`.credentials.json`), sessions, history, projects, cache, plugins, memory. `~/.claude/ide` is the exception: read-only, so a sandboxed session cannot delete the lock file Cursor uses for `/ide` | **Yes** — without it Claude is logged out and stateless |
 | `~/.claude.json` | **rw** | Config & metadata: `userID`, account info, onboarding flags, per-project trust & history | **Yes** for a seamless experience (not auth — that lives in `~/.claude`) |
 | `~/.gitconfig`, `~/.config/git` | ro | Global git identity & config — Claude shells out to `git`; without it commits fail with "Author identity unknown" | Optional — only if it exists on the host |
 | Global gitignore | ro | The file `core.excludesFile` points to in your global git config, when it lies outside `~/.config/git` — without it git inside the sandbox ignores none of its patterns | Optional — only if it exists on the host |
 | `$SSH_AUTH_SOCK` | ro | SSH agent socket — `git fetch`/`push` over SSH authenticate through the host agent; private keys are never mounted. While the agent holds a key, anything in the sandbox can authenticate as you over SSH | Optional — only if the agent is running; needs a loaded key (`ssh-add -l`) |
+| `$XDG_RUNTIME_DIR/cc-socks` | **rw** | Claude's per-session socket (`<pid>.sock`). The browser extension's native host runs outside the sandbox and connects here; without this mount the extension never sees the session. The rest of the runtime dir (dbus, keyring, IDE sockets) stays unmounted | **Yes** for the browser extension |
+| `~/.config/<browser>/{Default,Profile *}/Extensions/fcoeoabgfenejglbffodgkkbkcdhcgfn` | ro | The directory Claude lists to decide the Chrome extension is installed (Chrome, Brave, Chromium, Edge, Vivaldi, Opera). Only this directory is mounted, for profiles where it exists. The rest of the browser profile stays hidden | **Yes** for "Claude in Chrome" to show the extension as installed |
 | `~/.ssh/known_hosts` | ro | Verified host keys — without it every SSH remote fails with "Host key verification failed". Read-only, so a host missing from it is rejected, not trusted on first use | Optional — only if it exists on the host |
 | `$PWD` | **rw** | The project you're working on | **Yes** — the whole point |
 | `/proc` | proc | Process filesystem — required by Node and many tools | **Yes** |
@@ -130,8 +132,14 @@ sandbox even though they live in the project. Hidden directories appear empty an
 files appear blank; the real contents stay invisible and unmodifiable. This only
 covers paths that exist when the sandbox launches.
 
-The sandbox runs with `--unshare-all --share-net`: isolated PID/IPC/etc. namespaces,
-but network **is** shared (Claude needs to reach the API).
+The sandbox keeps a private mount namespace and unshares the user, IPC, UTS and
+cgroup namespaces. The PID namespace stays the host's: Cursor is recognized by
+`kill(pid, 0)` and `/proc`, and the browser extension checks the session socket's
+name against that same pid. A private PID namespace makes both show up as
+disconnected, and Claude would delete `~/.claude/ide/*.lock` on the way. Network
+is shared too, so Claude can reach the API and the IDE's localhost port. Because
+the PID namespace is shared, processes inside the sandbox can see and signal the
+user's other processes.
 
 `SSH_ASKPASS` and `SSH_ASKPASS_REQUIRE` are removed from the environment: the sandbox
 has no display, so a graphical askpass could only fail. A prompt ssh would show (an

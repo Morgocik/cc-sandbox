@@ -219,6 +219,13 @@ BWRAP_ARGS+=(--ro-bind "$CLAUDE_BIN" "$CLAUDE_BIN")
 # claude working data — cache, backups, changelog
 mkdir -p "$HOME/.claude"
 BWRAP_ARGS+=(--bind "$HOME/.claude" "$HOME/.claude")
+# /ide reads ~/.claude/ide/<port>.lock, which Cursor writes. On startup Claude
+# deletes a lock when kill(pid, 0) on the editor fails. That check fails in a
+# private PID namespace, and the file is gone for every later session, sandboxed
+# or not. Cursor runs outside this mount, so it can still update the lock.
+if [[ -d "$HOME/.claude/ide" ]]; then
+    BWRAP_ARGS+=(--ro-bind "$HOME/.claude/ide" "$HOME/.claude/ide")
+fi
 
 # claude config & metadata — settings, preferences, userID
 [[ -f "$HOME/.claude.json" ]] || echo '{}' > "$HOME/.claude.json"
@@ -241,6 +248,48 @@ GIT_IGNORE="${GIT_IGNORE:-${XDG_CONFIG_HOME:-$HOME/.config}/git/ignore}"
     && BWRAP_ARGS+=(--ro-bind "$SSH_AUTH_SOCK" "$SSH_AUTH_SOCK")
 [[ -f "$HOME/.ssh/known_hosts" ]] \
     && BWRAP_ARGS+=(--ro-bind "$HOME/.ssh/known_hosts" "$HOME/.ssh/known_hosts")
+
+# browser extension — Claude publishes this session at
+# $XDG_RUNTIME_DIR/cc-socks/<pid>.sock. The browser's native host runs on the
+# host and connects there, so the directory has to be the host's, not a private
+# tmpfs. Only that directory is mounted; the rest of the runtime dir stays hidden.
+if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+    _CC_SOCKS="$XDG_RUNTIME_DIR/cc-socks"
+    mkdir -p "$_CC_SOCKS"
+    chmod 700 "$_CC_SOCKS" 2>/dev/null || true
+    BWRAP_ARGS+=(--dir /run)
+    BWRAP_ARGS+=(--dir /run/user)
+    BWRAP_ARGS+=(--dir "$XDG_RUNTIME_DIR")
+    BWRAP_ARGS+=(--bind "$_CC_SOCKS" "$_CC_SOCKS")
+fi
+
+# Claude in Chrome reports "Extension: not detected" unless it can list
+# ~/.config/<browser>/{Default,Profile *}/Extensions/<id>. Mount only that
+# extension directory. Cookies, passwords and history stay outside the sandbox.
+_CHROME_EXT_ID=fcoeoabgfenejglbffodgkkbkcdhcgfn
+for _browser in \
+    "$HOME/.config/google-chrome" \
+    "$HOME/.config/BraveSoftware/Brave-Browser" \
+    "$HOME/.config/chromium" \
+    "$HOME/.config/microsoft-edge" \
+    "$HOME/.config/vivaldi" \
+    "$HOME/.config/opera"
+do
+    [[ -d "$_browser" ]] || continue
+    for _profile in "$_browser/Default" "$_browser"/Profile\ *; do
+        [[ -d "$_profile" ]] || continue
+        _ext="$_profile/Extensions/$_CHROME_EXT_ID"
+        [[ -d "$_ext" ]] || continue
+        _built=""
+        IFS=/ read -ra _parts <<< "${_ext%/*}"
+        for _part in "${_parts[@]}"; do
+            [[ -z "$_part" ]] && continue
+            _built="$_built/$_part"
+            BWRAP_ARGS+=(--dir "$_built")
+        done
+        BWRAP_ARGS+=(--ro-bind "$_ext" "$_ext")
+    done
+done
 
 # project — read/write
 BWRAP_ARGS+=(--bind "$PWD" "$PWD")
@@ -300,12 +349,22 @@ BWRAP_ARGS+=(--proc /proc)
 BWRAP_ARGS+=(--dev /dev)
 
 # namespaces
-BWRAP_ARGS+=(--unshare-all)
-BWRAP_ARGS+=(--share-net)
+# The PID namespace stays the host's. Claude's Cursor integration checks the
+# editor with kill(pid, 0) and by walking /proc, and deletes ~/.claude/ide/*.lock
+# when that pid is invisible. The browser bridge names its socket after
+# process.pid and the host checks that name against the peer pid. A private PID
+# namespace makes both look disconnected. Network stays shared so the API and
+# the IDE's localhost port are reachable. Mount, user, IPC, UTS and cgroup
+# namespaces stay private.
+BWRAP_ARGS+=(--unshare-user)
+BWRAP_ARGS+=(--unshare-ipc)
+BWRAP_ARGS+=(--unshare-uts)
+BWRAP_ARGS+=(--unshare-cgroup-try)
 
 # env
 BWRAP_ARGS+=(--setenv HOME "$HOME")
 BWRAP_ARGS+=(--setenv USER "${USER:-$(id -un)}")
+[[ -n "${XDG_RUNTIME_DIR:-}" ]] && BWRAP_ARGS+=(--setenv XDG_RUNTIME_DIR "$XDG_RUNTIME_DIR")
 # set before ENV_VARS so a user override still wins
 BWRAP_ARGS+=(--setenv DISABLE_AUTOUPDATER 1)
 # a graphical askpass (ksshaskpass, ssh-askpass-gnome) cannot reach a display from
