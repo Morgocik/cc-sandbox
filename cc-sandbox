@@ -51,6 +51,8 @@ EXTRA_BIND_RW=()
 EXCLUDE_PATHS=()
 ENV_VARS=()
 DOCKER=false
+IDE=false
+BROWSER=false
 DEBUG=false
 AUTO_UPDATE=true
 UPDATE_CHECK_HOURS=24
@@ -219,12 +221,19 @@ BWRAP_ARGS+=(--ro-bind "$CLAUDE_BIN" "$CLAUDE_BIN")
 # claude working data — cache, backups, changelog
 mkdir -p "$HOME/.claude"
 BWRAP_ARGS+=(--bind "$HOME/.claude" "$HOME/.claude")
-# /ide reads ~/.claude/ide/<port>.lock, which Cursor writes. On startup Claude
-# deletes a lock when kill(pid, 0) on the editor fails. That check fails in a
-# private PID namespace, and the file is gone for every later session, sandboxed
-# or not. Cursor runs outside this mount, so it can still update the lock.
-if [[ -d "$HOME/.claude/ide" ]]; then
+# /ide reads ~/.claude/ide/<port>.lock, which the editor writes; each lock holds the
+# token for the editor's tool server. Without IDE=true the directory is an empty
+# tmpfs, so the token stays out of the sandbox. With it the directory is read-only:
+# Claude deletes a lock whose editor pid it cannot see, which would remove it for
+# every later session, and the sandbox must not plant a lock that unsandboxed
+# sessions would connect to. The editor runs outside this mount, so it can still
+# update its lock. Created up front, so the mount exists even when the editor
+# starts after the sandbox.
+mkdir -p "$HOME/.claude/ide"
+if [[ "$IDE" == "true" ]]; then
     BWRAP_ARGS+=(--ro-bind "$HOME/.claude/ide" "$HOME/.claude/ide")
+else
+    BWRAP_ARGS+=(--tmpfs "$HOME/.claude/ide")
 fi
 
 # claude config & metadata — settings, preferences, userID
@@ -249,47 +258,41 @@ GIT_IGNORE="${GIT_IGNORE:-${XDG_CONFIG_HOME:-$HOME/.config}/git/ignore}"
 [[ -f "$HOME/.ssh/known_hosts" ]] \
     && BWRAP_ARGS+=(--ro-bind "$HOME/.ssh/known_hosts" "$HOME/.ssh/known_hosts")
 
-# browser extension — Claude publishes this session at
-# $XDG_RUNTIME_DIR/cc-socks/<pid>.sock. The browser's native host runs on the
-# host and connects there, so the directory has to be the host's, not a private
-# tmpfs. Only that directory is mounted; the rest of the runtime dir stays hidden.
-if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
-    _CC_SOCKS="$XDG_RUNTIME_DIR/cc-socks"
-    mkdir -p "$_CC_SOCKS"
-    chmod 700 "$_CC_SOCKS" 2>/dev/null || true
-    BWRAP_ARGS+=(--dir /run)
-    BWRAP_ARGS+=(--dir /run/user)
-    BWRAP_ARGS+=(--dir "$XDG_RUNTIME_DIR")
-    BWRAP_ARGS+=(--bind "$_CC_SOCKS" "$_CC_SOCKS")
-fi
+# browser extension — opt-in: it drives your real browser with its sign-ins.
+if [[ "$BROWSER" == "true" ]]; then
+    # Claude publishes this session at $XDG_RUNTIME_DIR/cc-socks/<pid>.sock. The
+    # browser's native host runs on the host and connects there, so the directory
+    # has to be the host's. Only it is mounted; the rest of the runtime dir stays hidden.
+    if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+        _CC_SOCKS="$XDG_RUNTIME_DIR/cc-socks"
+        mkdir -p "$_CC_SOCKS"
+        chmod 700 "$_CC_SOCKS" 2>/dev/null || true
+        BWRAP_ARGS+=(--bind "$_CC_SOCKS" "$_CC_SOCKS")
+    else
+        echo "cc-sandbox: warning: BROWSER=true but XDG_RUNTIME_DIR is unset" >&2
+    fi
 
-# Claude in Chrome reports "Extension: not detected" unless it can list
-# ~/.config/<browser>/{Default,Profile *}/Extensions/<id>. Mount only that
-# extension directory. Cookies, passwords and history stay outside the sandbox.
-_CHROME_EXT_ID=fcoeoabgfenejglbffodgkkbkcdhcgfn
-for _browser in \
-    "$HOME/.config/google-chrome" \
-    "$HOME/.config/BraveSoftware/Brave-Browser" \
-    "$HOME/.config/chromium" \
-    "$HOME/.config/microsoft-edge" \
-    "$HOME/.config/vivaldi" \
-    "$HOME/.config/opera"
-do
-    [[ -d "$_browser" ]] || continue
-    for _profile in "$_browser/Default" "$_browser"/Profile\ *; do
-        [[ -d "$_profile" ]] || continue
-        _ext="$_profile/Extensions/$_CHROME_EXT_ID"
-        [[ -d "$_ext" ]] || continue
-        _built=""
-        IFS=/ read -ra _parts <<< "${_ext%/*}"
-        for _part in "${_parts[@]}"; do
-            [[ -z "$_part" ]] && continue
-            _built="$_built/$_part"
-            BWRAP_ARGS+=(--dir "$_built")
+    # Claude in Chrome reports "Extension: not detected" unless it can list
+    # <profile>/Extensions/<id>. Only that directory is mounted; cookies, passwords
+    # and history stay outside the sandbox.
+    _CHROME_EXT_ID=fcoeoabgfenejglbffodgkkbkcdhcgfn
+    for _browser in \
+        "$HOME/.config/google-chrome" \
+        "$HOME/.config/google-chrome-beta" \
+        "$HOME/.config/google-chrome-unstable" \
+        "$HOME/.config/BraveSoftware/Brave-Browser" \
+        "$HOME/.config/chromium" \
+        "$HOME/snap/chromium/common/chromium" \
+        "$HOME/.config/microsoft-edge" \
+        "$HOME/.config/vivaldi" \
+        "$HOME/.config/opera"
+    do
+        for _profile in "$_browser/Default" "$_browser"/Profile\ *; do
+            _ext="$_profile/Extensions/$_CHROME_EXT_ID"
+            [[ -d "$_ext" ]] && BWRAP_ARGS+=(--ro-bind "$_ext" "$_ext")
         done
-        BWRAP_ARGS+=(--ro-bind "$_ext" "$_ext")
     done
-done
+fi
 
 # project — read/write
 BWRAP_ARGS+=(--bind "$PWD" "$PWD")
@@ -348,23 +351,26 @@ fi
 BWRAP_ARGS+=(--proc /proc)
 BWRAP_ARGS+=(--dev /dev)
 
-# namespaces
-# The PID namespace stays the host's. Claude's Cursor integration checks the
-# editor with kill(pid, 0) and by walking /proc, and deletes ~/.claude/ide/*.lock
-# when that pid is invisible. The browser bridge names its socket after
-# process.pid and the host checks that name against the peer pid. A private PID
-# namespace makes both look disconnected. Network stays shared so the API and
-# the IDE's localhost port are reachable. Mount, user, IPC, UTS and cgroup
-# namespaces stay private.
-BWRAP_ARGS+=(--unshare-user)
-BWRAP_ARGS+=(--unshare-ipc)
-BWRAP_ARGS+=(--unshare-uts)
-BWRAP_ARGS+=(--unshare-cgroup-try)
+# namespaces — network is shared so the API (and the IDE's localhost port) is reachable
+if [[ "$IDE" == "true" || "$BROWSER" == "true" ]]; then
+    # Both need the host's PID namespace. /ide checks the editor with kill(pid, 0)
+    # and /proc; the browser's native host checks the socket's name against the
+    # peer pid. A private PID namespace makes both look disconnected.
+    # WARNING: this breaks the filesystem isolation. Your other processes run as the
+    # same user, so the sandbox can reach their files, environment and whole
+    # filesystem through /proc/<pid>/{root,cwd,fd,environ}, and signal them.
+    BWRAP_ARGS+=(--unshare-user-try)
+    BWRAP_ARGS+=(--unshare-ipc)
+    BWRAP_ARGS+=(--unshare-uts)
+    BWRAP_ARGS+=(--unshare-cgroup-try)
+else
+    BWRAP_ARGS+=(--unshare-all)
+    BWRAP_ARGS+=(--share-net)
+fi
 
 # env
 BWRAP_ARGS+=(--setenv HOME "$HOME")
 BWRAP_ARGS+=(--setenv USER "${USER:-$(id -un)}")
-[[ -n "${XDG_RUNTIME_DIR:-}" ]] && BWRAP_ARGS+=(--setenv XDG_RUNTIME_DIR "$XDG_RUNTIME_DIR")
 # set before ENV_VARS so a user override still wins
 BWRAP_ARGS+=(--setenv DISABLE_AUTOUPDATER 1)
 # a graphical askpass (ksshaskpass, ssh-askpass-gnome) cannot reach a display from

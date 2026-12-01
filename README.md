@@ -67,6 +67,8 @@ the list-valued settings are **bash arrays** (one quoted entry each, e.g.
 | `EXCLUDE_PATHS` | Array of paths to **hide** from the sandbox (relative to the project root, or absolute). A directory becomes an empty tmpfs, a file an empty read-only mount. Only affects paths that exist at launch |
 | `ENV_VARS` | Array of `KEY=VALUE` pairs to set inside the sandbox |
 | `DOCKER` | `true` → mount the Docker socket and `~/.docker` so `docker` / `docker compose` work inside the sandbox. **WARNING:** the Docker socket gives root-equivalent access to the host |
+| `IDE` | `true` → make `/ide` work (connect to Cursor / VS Code). Shares the host's PID namespace. **WARNING:** this breaks the filesystem isolation — see [Namespaces](#namespaces) |
+| `BROWSER` | `true` → make the "Claude in Chrome" extension work. Shares the host's PID namespace and mounts the extension's socket directory. **WARNING:** this breaks the filesystem isolation — see [Namespaces](#namespaces) — and lets the sandbox drive your real browser with all its sign-ins |
 | `DEBUG` | `true` → write the full `bwrap` command to `.cc-sandbox.log` and exit without launching |
 
 `.cc-sandbox.conf` and `.cc-sandbox.log` are local and may hold secrets, so the installer
@@ -113,13 +115,13 @@ Everything below is the *complete* list of what Claude can see. Read-only unless
 | `/etc/alternatives` | ro | `update-alternatives` symlink farm — on Debian/Ubuntu `awk`, `which`, `vi`, `cc`, `editor`, `pager` and ~60 more are symlinks through it; without it they dangle with `command not found` | Optional — skipped on distros without it |
 | `/etc/os-release` | ro | Distro identification — install scripts (Docker, NodeSource, rustup, nvm) source it to pick a repo or binary | Optional — such scripts fail or pick the wrong build without it |
 | `~/.local/share/claude`, `~/.local/bin/claude` | ro | Claude's own binary and its version store — read-only so the agent cannot rewrite the executable your host runs. See [Updates](#updates) | **Yes** — this is the binary being launched |
-| `~/.claude` | **rw** | Claude's state: **auth** (`.credentials.json`), sessions, history, projects, cache, plugins, memory. `~/.claude/ide` is the exception: read-only, so a sandboxed session cannot delete the lock file Cursor uses for `/ide` | **Yes** — without it Claude is logged out and stateless |
+| `~/.claude` | **rw** | Claude's state: **auth** (`.credentials.json`), sessions, history, projects, cache, plugins, memory. `~/.claude/ide` is the exception: the lock files editors write for `/ide` hold a token for the editor's tool server, so without `IDE=true` it is an empty tmpfs. With `IDE=true` it is read-only, so a sandboxed session cannot delete those locks, nor plant one that unsandboxed sessions would connect to | **Yes** — without it Claude is logged out and stateless |
 | `~/.claude.json` | **rw** | Config & metadata: `userID`, account info, onboarding flags, per-project trust & history | **Yes** for a seamless experience (not auth — that lives in `~/.claude`) |
 | `~/.gitconfig`, `~/.config/git` | ro | Global git identity & config — Claude shells out to `git`; without it commits fail with "Author identity unknown" | Optional — only if it exists on the host |
 | Global gitignore | ro | The file `core.excludesFile` points to in your global git config, when it lies outside `~/.config/git` — without it git inside the sandbox ignores none of its patterns | Optional — only if it exists on the host |
 | `$SSH_AUTH_SOCK` | ro | SSH agent socket — `git fetch`/`push` over SSH authenticate through the host agent; private keys are never mounted. While the agent holds a key, anything in the sandbox can authenticate as you over SSH | Optional — only if the agent is running; needs a loaded key (`ssh-add -l`) |
-| `$XDG_RUNTIME_DIR/cc-socks` | **rw** | Claude's per-session socket (`<pid>.sock`). The browser extension's native host runs outside the sandbox and connects here; without this mount the extension never sees the session. The rest of the runtime dir (dbus, keyring, IDE sockets) stays unmounted | **Yes** for the browser extension |
-| `~/.config/<browser>/{Default,Profile *}/Extensions/fcoeoabgfenejglbffodgkkbkcdhcgfn` | ro | The directory Claude lists to decide the Chrome extension is installed (Chrome, Brave, Chromium, Edge, Vivaldi, Opera). Only this directory is mounted, for profiles where it exists. The rest of the browser profile stays hidden | **Yes** for "Claude in Chrome" to show the extension as installed |
+| `$XDG_RUNTIME_DIR/cc-socks` | **rw** | Only with `BROWSER=true`. Claude's per-session socket (`<pid>.sock`). The browser extension's native host runs outside the sandbox and connects here; without this mount the extension never sees the session. The rest of the runtime dir (dbus, keyring, IDE sockets) stays unmounted | **Yes** for the browser extension |
+| `<browser profile>/Extensions/fcoeoabgfenejglbffodgkkbkcdhcgfn` | ro | Only with `BROWSER=true`. The directory Claude lists to decide the Chrome extension is installed, in the `Default` and `Profile *` profiles of Chrome (stable, beta, unstable), Brave, Chromium (including the snap), Edge, Vivaldi and Opera. Only this directory is mounted, for profiles where it exists. The rest of the browser profile stays hidden | **Yes** for "Claude in Chrome" to show the extension as installed |
 | `~/.ssh/known_hosts` | ro | Verified host keys — without it every SSH remote fails with "Host key verification failed". Read-only, so a host missing from it is rejected, not trusted on first use | Optional — only if it exists on the host |
 | `$PWD` | **rw** | The project you're working on | **Yes** — the whole point |
 | `/proc` | proc | Process filesystem — required by Node and many tools | **Yes** |
@@ -132,14 +134,27 @@ sandbox even though they live in the project. Hidden directories appear empty an
 files appear blank; the real contents stay invisible and unmodifiable. This only
 covers paths that exist when the sandbox launches.
 
-The sandbox keeps a private mount namespace and unshares the user, IPC, UTS and
-cgroup namespaces. The PID namespace stays the host's: Cursor is recognized by
-`kill(pid, 0)` and `/proc`, and the browser extension checks the session socket's
-name against that same pid. A private PID namespace makes both show up as
-disconnected, and Claude would delete `~/.claude/ide/*.lock` on the way. Network
-is shared too, so Claude can reach the API and the IDE's localhost port. Because
-the PID namespace is shared, processes inside the sandbox can see and signal the
-user's other processes.
+### Namespaces
+
+By default the sandbox runs with `--unshare-all --share-net`: isolated PID, IPC,
+UTS, user and cgroup namespaces, but network **is** shared (Claude needs to reach
+the API).
+
+`IDE=true` or `BROWSER=true` keeps the host's PID namespace instead, because both
+features need to see host pids: `/ide` checks the editor with `kill(pid, 0)` and
+`/proc`, and the browser extension's native host checks the session socket's name
+against the peer pid. In a private PID namespace both show up as disconnected.
+
+**Sharing the PID namespace breaks the filesystem isolation.** Your other processes
+(your shell, the editor, the browser) run as the same user as the sandbox, so the
+kernel lets the sandbox use their `/proc` entries: `/proc/<pid>/root` exposes your
+whole filesystem, read-write; `/proc/<pid>/environ` your environment variables,
+tokens included; `/proc/<pid>/fd` the files they have open. The sandbox can also
+signal (kill) those processes. With either option on, treat the sandbox as a guard
+against accidents, not as isolation. Turn them on only in projects that need them.
+
+With `IDE=true` the sandbox can also read the token in the `/ide` lock files, and the
+network is shared, so it can use every tool the editor offers Claude.
 
 `SSH_ASKPASS` and `SSH_ASKPASS_REQUIRE` are removed from the environment: the sandbox
 has no display, so a graphical askpass could only fail. A prompt ssh would show (an
